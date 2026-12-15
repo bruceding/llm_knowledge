@@ -35,6 +35,13 @@ var inlineImageRe = regexp.MustCompile(`!\[([^\]]*)\]\((https?://[^\)]+)\)`)
 // targets to absolute URLs (issue #89 item 5).
 var markdownLinkRe = regexp.MustCompile(`(!?)\[([^\]]*)\]\(([^)\s]+)(\s+(?:"[^"]*"|'[^']*'))?\)`)
 
+// markdownImageLinkRe matches an image wrapped in a link — the shape X/Twitter
+// produces for photo links: [![alt](assets/img_1.png)](/user/status/id/photo/1).
+// markdownLinkRe cannot handle it (the inner "]" ends the text capture early,
+// and the guard that skips image-in-link text then left the outer href
+// relative, so the link 404'd in the wiki).
+var markdownImageLinkRe = regexp.MustCompile(`\[!\[([^\]]*)\]\(([^)\s]+)\)\]\(([^)\s]+)(\s+(?:"[^"]*"|'[^']*'))?\)`)
+
 // openAIListenRe matches OpenAI's "Listen to article 7:06" audio-player line,
 // stripped by cleanOpenAINoise (issue #89 item 3).
 var openAIListenRe = regexp.MustCompile(`^Listen to article \d+:\d+$`)
@@ -671,6 +678,18 @@ func absolutizeLinks(content, baseURL string) string {
 		return content
 	}
 	rewrite := func(s string) string {
+		// Image-in-link first: rewrite only the outer href and leave the inner
+		// image path untouched (localized assets/... paths are relative by
+		// design). markdownLinkRe below can't see these at all.
+		s = markdownImageLinkRe.ReplaceAllStringFunc(s, func(m string) string {
+			sub := markdownImageLinkRe.FindStringSubmatch(m)
+			// sub[1] = alt, sub[2] = image src, sub[3] = href, sub[4] = title.
+			href := sub[3]
+			if !isRelativeLinkTarget(href) {
+				return m
+			}
+			return fmt.Sprintf("[![%s](%s)](%s%s)", sub[1], sub[2], resolveURL(href, baseURL), sub[4])
+		})
 		return markdownLinkRe.ReplaceAllStringFunc(s, func(m string) string {
 			sub := markdownLinkRe.FindStringSubmatch(m)
 			// sub[1] = optional "!" (image), sub[2] = text, sub[3] = href,
@@ -681,9 +700,7 @@ func absolutizeLinks(content, baseURL string) string {
 				return m
 			}
 			href := sub[3]
-			if !strings.HasPrefix(href, "/") &&
-				!strings.HasPrefix(href, "./") &&
-				!strings.HasPrefix(href, "../") {
+			if !isRelativeLinkTarget(href) {
 				return m
 			}
 			return fmt.Sprintf("[%s](%s%s)", sub[2], resolveURL(href, baseURL), sub[4])
@@ -719,6 +736,14 @@ func absolutizeLinks(content, baseURL string) string {
 		lines[i] = strings.Join(segs, "`")
 	}
 	return strings.Join(lines, "\n")
+}
+
+// isRelativeLinkTarget reports whether an href is a root-relative or
+// dot-relative link target that absolutizeLinks may rewrite.
+func isRelativeLinkTarget(href string) bool {
+	return strings.HasPrefix(href, "/") ||
+		strings.HasPrefix(href, "./") ||
+		strings.HasPrefix(href, "../")
 }
 
 // cleanOpenAINoise strips OpenAI-article UI noise that leaks into the extracted
@@ -1043,6 +1068,15 @@ func getImageExtension(imgURL string) string {
 // extractContent extracts clean text content from HTML for markdown.
 // Strategy: try multiple selectors and pick the one with most text content.
 func ExtractContent(doc *goquery.Document) string {
+	// X/Twitter snapshots get their own extraction: X marks the tweet with
+	// data-testid attributes (not semantic tags), so the generic selectors
+	// below would pick <main> (which also holds the sidebar and replies) and
+	// flatten embedded quoted tweets into plain paragraphs. Detection is by DOM
+	// markers, so it also works when replaying a saved index.html.
+	if xContent := extractXTwitterContent(doc); xContent != "" {
+		return xContent
+	}
+
 	// Remove script, style, nav, header, footer, sidebar elements
 	// Also remove navigation links, social icons, and other non-content elements
 	doc.Find("script, style, nav, header, footer, .Header, .Footer, .NavigationDrawer, aside, .sidebar, .navigation, .menu, .ads").Remove()
@@ -2063,7 +2097,15 @@ func (h *WebHandler) saveWebDocument(c echo.Context, req WebUploadRequest, origi
 	// domains) render at the top of the body as **Title** or "# Title".
 	// The title already lives in YAML frontmatter — repeating it in the
 	// body is redundant noise (issue #48).
-	content = stripDuplicateBodyTitle(content, originalTitle)
+	//
+	// X/Twitter Articles take the opposite treatment: X styles the article
+	// title as body text (not a heading), so the extractor sees it as a plain
+	// paragraph — promote that line back to an H1 instead of stripping it.
+	if isXTwitterSnapshot(doc) {
+		content = promoteTitleToHeading(content, originalTitle)
+	} else {
+		content = stripDuplicateBodyTitle(content, originalTitle)
+	}
 
 	// Resolve relative link targets ([text](/path)) to absolute URLs against the
 	// source page, so links stay reachable in the wiki (issue #89 item 5). Runs
