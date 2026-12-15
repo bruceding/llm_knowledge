@@ -731,7 +731,7 @@ export default function DocDetail() {
       )
     }
     return (
-      <div className="p-6 max-w-4xl mx-auto prose prose-slate">
+      <article className="doc-prose prose prose-slate mx-auto w-full max-w-3xl px-4 py-5 sm:px-6 sm:py-8">
         <ReactMarkdown
           remarkPlugins={[remarkGfm]}
           rehypePlugins={[rehypeHighlight]}
@@ -752,19 +752,45 @@ export default function DocDetail() {
                   </a>
                 )
               }
-              return <a href={href} className="text-blue-600 hover:underline">{children}</a>
+              // Clipped articles are full of outbound links: open them in a new
+              // tab so the reader does not lose their scroll position.
+              const isExternal = !!href && /^https?:\/\//i.test(href)
+              return (
+                <a
+                  href={href}
+                  className="text-blue-600 hover:underline"
+                  {...(isExternal ? { target: '_blank', rel: 'noopener noreferrer nofollow' } : {})}
+                >
+                  {children}
+                </a>
+              )
             },
             img: ({ src, alt }) => {
               if (src && !src.startsWith('/') && !src.startsWith('http')) {
                 src = addTokenParam(`${imageBasePath}/${src}`)
               }
-              return <img src={src} alt={alt} className="max-w-full h-auto rounded-lg shadow-sm my-6" />
+              return (
+                <img
+                  src={src}
+                  alt={alt}
+                  loading="lazy"
+                  decoding="async"
+                  className="mx-auto my-6 h-auto max-w-full rounded-lg border border-gray-100"
+                />
+              )
             },
+            // Wide tables (tweet comparisons, pricing grids) must scroll inside
+            // the column instead of widening the whole reader.
+            table: ({ children }) => (
+              <div className="my-5 w-full overflow-x-auto">
+                <table className="w-full">{children}</table>
+              </div>
+            ),
           }}
         >
           {getDisplayContent(mode) || t('docDetail.noContent')}
         </ReactMarkdown>
-      </div>
+      </article>
     )
   }
 
