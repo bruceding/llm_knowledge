@@ -303,6 +303,10 @@ func main() {
 	adminGroup.GET("/settings", adminSettingsH.GetGlobalSettings)
 	adminGroup.PUT("/settings", adminSettingsH.UpdateGlobalSettings)
 
+	// One-off maintenance: re-extract every web document from its index.html
+	// snapshot (used after extractor fixes to repair existing clips in place).
+	adminGroup.POST("/reextract-web", webH.ReExtractWebSnapshot)
+
 	// PDF Translation API (protected)
 	pdfTranslateH := &api.PDFTranslateHandler{
 		DataDir:       cfg.DataDir,

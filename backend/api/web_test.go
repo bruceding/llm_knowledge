@@ -1047,15 +1047,18 @@ func TestWebClippingXArticle(t *testing.T) {
 
 	// === Format issue checks ===
 
-	// Issue 1: Title should not contain "on X" / "/ X" suffix noise
-	if strings.Contains(title, " on X") || strings.Contains(title, " / X") {
-		t.Errorf("Title contains X/Twitter platform noise: %q - should be cleaned", title)
+	// Issue 1: Title should not contain "on X" / "/ X" suffix noise.
+	// X always appends the suffix to the raw <title>; production reads titles
+	// through extractTitle(), which strips it — so assert on that path.
+	cleanedTitle := extractTitle(doc)
+	if strings.Contains(cleanedTitle, " on X") || strings.Contains(cleanedTitle, " / X") {
+		t.Errorf("extractTitle still carries X/Twitter platform noise: %q", cleanedTitle)
 	}
 
 	// Issue 2: Title should ideally be the article title, not "Username on X"
 	// Expected: "Using Claude Code: The Unreasonable Effectiveness of HTML"
-	if !strings.Contains(title, "Unreasonable Effectiveness") && !strings.Contains(title, "HTML") {
-		t.Logf("NOTE: Title does not contain article-specific text: %q", title)
+	if !strings.Contains(cleanedTitle, "Unreasonable Effectiveness") && !strings.Contains(cleanedTitle, "HTML") {
+		t.Logf("NOTE: Title does not contain article-specific text: %q", cleanedTitle)
 		t.Log("X/Twitter articles may only expose the article title in og:meta tags, not <title>")
 	}
 
