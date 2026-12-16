@@ -82,3 +82,87 @@
 .hljs-function {
   color: #6f42c1;
 }
+/* ---------------------------------------------------------------------------
+   Document reader (DocDetail) typography
+   --------------------------------------------------------------------------- */
+
+/* pdfjs-dist's pdf_viewer.css (imported globally for PDFViewer) ships
+   `:root { color-scheme: light dark }`. In a light-themed app that makes the
+   browser paint form controls, scrollbars and the canvas dark on dark-mode
+   systems. The `html:` prefix outranks the plain `:root` selector regardless
+   of CSS bundle order. */
+html:root {
+  color-scheme: light;
+}
+
+/* ~70–80 characters per line on desktop (max-w-3xl), comfortable padding on
+   phones. The typography plugin's defaults are 16px/1.75 — bump the long-form
+   reading size a touch and give paragraphs more air. */
+.doc-prose {
+  font-size: 1rem;
+  line-height: 1.8;
+}
+
+@media (min-width: 640px) {
+  .doc-prose {
+    font-size: 1.0625rem; /* 17px */
+  }
+}
+
+/* Long URLs, code identifiers and mixed CJK/Latin runs must not push the page
+   sideways; `anywhere` only breaks a token when it cannot fit its line. */
+.doc-prose :where(p, li, blockquote, td, th, figcaption, a) {
+  overflow-wrap: anywhere;
+}
+
+/* Quoted tweets (rendered as Markdown blockquotes) read as cards, not italic
+   asides. Disable the typography plugin's decorative “ ” quotes too. */
+.doc-prose blockquote {
+  font-style: normal;
+  margin: 1.25em 0;
+  padding: 0.75em 1em;
+  border-left: 3px solid #cbd5e1;
+  border-radius: 0 0.5rem 0.5rem 0;
+  background-color: #f8fafc;
+  color: #334155;
+}
+
+.doc-prose blockquote > :first-child {
+  margin-top: 0;
+}
+
+.doc-prose blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+.doc-prose blockquote p:first-of-type::before,
+.doc-prose blockquote p:last-of-type::after {
+  content: none;
+}
+
+.doc-prose blockquote blockquote {
+  margin: 0.75em 0;
+  background-color: #f1f5f9;
+}
+
+/* Clipped photos stay inside the column. */
+.doc-prose img {
+  max-width: 100%;
+  height: auto;
+}
+
+/* Tables are wrapped in an overflow-x-auto div by DocDetail's renderer. */
+.doc-prose table {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+/* Code blocks scroll inside the column instead of stretching it. */
+.doc-prose pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.doc-prose :not(pre) > code {
+  overflow-wrap: anywhere;
+}

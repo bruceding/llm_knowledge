@@ -1247,8 +1247,17 @@ func convertNodeToMarkdown(s *goquery.Selection) string {
 		}
 		return "###### " + trimmed + "\n\n"
 	case "strong", "b":
+		// Nested emphasis tags (some renderers emit <i><b><strong>…) would
+		// otherwise stack asterisks into `*****text*****`. When an ancestor
+		// already carries bold, let that ancestor add the markers.
+		if s.ParentsFiltered("strong, b").Length() > 0 {
+			return innerContent
+		}
 		return "**" + innerContent + "**"
 	case "em", "i":
+		if s.ParentsFiltered("em, i").Length() > 0 {
+			return innerContent
+		}
 		return "*" + innerContent + "*"
 	case "code":
 		// Check if this code is inside a pre tag - if so, don't wrap with backticks
@@ -1415,6 +1424,15 @@ func convertNodeToMarkdown(s *goquery.Selection) string {
 		}
 		return ""
 	case "span":
+		// X/Twitter Articles express bold as an inline style on a <span>
+		// (style="font-weight: bold;") instead of <strong>. Keep the
+		// emphasis so the reader sees the author's highlight; skip if an
+		// ancestor <strong>/<b> already carries it.
+		if strings.TrimSpace(innerContent) != "" &&
+			isBoldElement(s) &&
+			s.ParentsFiltered("strong, b").Length() == 0 {
+			return wrapEmphasis(innerContent)
+		}
 		// Span is inline, don't add line break
 		return innerContent
 	case "hr":
@@ -1552,6 +1570,45 @@ func convertNodeToMarkdown(s *goquery.Selection) string {
 		}
 		return ""
 	}
+}
+
+// isBoldElement reports whether an element carries bold styling through an
+// inline font-weight declaration (X/Twitter Articles: <span style="font-weight:
+// bold;">). Only inline styles are inspected — presentational classes vary per
+// site and are not a reliable signal.
+func isBoldElement(s *goquery.Selection) bool {
+	style, ok := s.Attr("style")
+	if !ok {
+		return false
+	}
+	for _, decl := range strings.Split(style, ";") {
+		parts := strings.SplitN(decl, ":", 2)
+		if len(parts) != 2 || !strings.EqualFold(strings.TrimSpace(parts[0]), "font-weight") {
+			continue
+		}
+		v := strings.ToLower(strings.TrimSpace(parts[1]))
+		switch v {
+		case "bold", "bolder":
+			return true
+		}
+		if n, err := strconv.Atoi(v); err == nil && n >= 600 {
+			return true
+		}
+	}
+	return false
+}
+
+// wrapEmphasis turns inner into **inner**, keeping surrounding whitespace
+// outside the markers: CommonMark does not treat "** x**" as emphasis.
+func wrapEmphasis(inner string) string {
+	left := strings.TrimLeft(inner, " \t\n")
+	lead := inner[:len(inner)-len(left)]
+	core := strings.TrimRight(left, " \t\n")
+	trail := left[len(core):]
+	if core == "" {
+		return inner
+	}
+	return lead + "**" + core + "**" + trail
 }
 
 // stripHTML removes HTML tags and returns plain text for length checking

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"llm-knowledge/agent"
 	"llm-knowledge/db"
@@ -321,11 +322,30 @@ func (h *DocHandler) ReExtract(c echo.Context) error {
 		return c.JSON(http.StatusNotFound, echo.Map{"error": "文档不存在或无权访问"})
 	}
 
-	if doc.SourceType != "pdf" {
-		return c.JSON(http.StatusBadRequest, echo.Map{"error": "only PDF documents can be re-extracted"})
+	userDir := GetUserDir(c)
+
+	// Web documents can be repaired offline from the index.html snapshot kept
+	// at import time — no re-fetch and no browser extension needed.
+	if doc.SourceType == "web" {
+		content, err := reextractWebDocument(userDir, &doc)
+		if err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, os.ErrNotExist) {
+				status = http.StatusNotFound
+			}
+			return c.JSON(status, echo.Map{"error": err.Error()})
+		}
+		return c.JSON(http.StatusOK, echo.Map{
+			"id":      doc.ID,
+			"chars":   len(content),
+			"message": "web document re-extracted from index.html",
+		})
 	}
 
-	userDir := GetUserDir(c)
+	if doc.SourceType != "pdf" {
+		return c.JSON(http.StatusBadRequest, echo.Map{"error": "only PDF and web documents can be re-extracted"})
+	}
+
 	rawRelPath := StripUserPrefix(doc.RawPath)
 	pdfPath := filepath.Join(userDir, rawRelPath, "paper.pdf")
 	if _, err := os.Stat(pdfPath); os.IsNotExist(err) {

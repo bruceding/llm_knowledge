@@ -22,6 +22,27 @@ var CONTENT_SELECTORS = [
   '#content'
 ];
 
+// X/Twitter page chrome that is never part of the clipped post: the sidebar
+// ("What's happening"), trends/ads, avatars, action bars, social-proof labels,
+// the reply composer and icon-only buttons. The backend extractor drops these
+// too, but removing them before upload keeps the snapshot small and avoids
+// downloading avatars/badges as if they were article images.
+var X_NOISE_SELECTORS = [
+  '[data-testid="sidebarColumn"]',
+  '[data-testid="Trends"]',
+  '[data-testid="placementTracking"]',
+  '[data-testid="Tweet-User-Avatar"]',
+  '[data-testid="socialContext"]',
+  '[data-testid="inlinePrompt"]',
+  '[role="group"]',
+  'button',
+  'svg'
+].join(', ');
+
+function isXHost(hostname) {
+  return /(^|\.)(x\.com|twitter\.com)$/i.test(hostname || '');
+}
+
 // Extract cleaned HTML from the page
 function extractContent() {
   // Pick the candidate with the most text, mirroring the backend's
@@ -51,6 +72,12 @@ function extractContent() {
   clone.querySelectorAll(REMOVE_SELECTORS).forEach(function(el) {
     el.remove();
   });
+
+  if (isXHost(location.hostname)) {
+    clone.querySelectorAll(X_NOISE_SELECTORS).forEach(function(el) {
+      el.remove();
+    });
+  }
 
   return {
     url: location.href,
