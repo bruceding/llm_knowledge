@@ -135,10 +135,13 @@ function showToast(success, message) {
 chrome.runtime.onMessage.addListener(function(msg, sender, sendResponse) {
   if (msg.action === 'extractContent') {
     sendResponse(extractContent());
-  } else if (msg.action === 'showToast') {
-    showToast(msg.success, msg.message);
+    return true;
   }
-  return true;
+  if (msg.action === 'showToast') {
+    showToast(msg.success, msg.message);
+    sendResponse({ ok: true });
+  }
+  return false;
 });
 
 } // end re-injection guard

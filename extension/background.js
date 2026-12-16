@@ -47,7 +47,7 @@ chrome.action.onClicked.addListener(async (tab) => {
         action: 'showToast',
         success: false,
         message: '登录已过期，请重新设置'
-      });
+      }).catch(() => {});
       setTimeout(() => chrome.action.setBadgeText({ text: '', tabId: tab.id }), 3000);
       return;
     }
@@ -65,7 +65,7 @@ chrome.action.onClicked.addListener(async (tab) => {
       action: 'showToast',
       success: true,
       message: '已收藏'
-    });
+    }).catch(() => {});
   } catch (err) {
     chrome.action.setBadgeText({ text: '✗', tabId: tab.id });
     chrome.action.setBadgeBackgroundColor({ color: '#EF4444', tabId: tab.id });
