@@ -1,7 +1,9 @@
 package api
 
 import (
+	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -40,6 +42,73 @@ func TestFetchFullArticleContent(t *testing.T) {
 	}
 
 	t.Logf("Success: got %d chars, %d images downloaded, %d image errors", len(content), imgs, errs)
+}
+
+func TestClaudeBlogRSSLayout(t *testing.T) {
+	const source = "https://claude.dev/blog/example/"
+	const markup = `<div class="wrap"><div class="hero"><span>Playbooks</span><h1>Duplicate title</h1><p class="standfirst">The real introduction.</p></div>
+	<div class="body-grid"><aside>Jump to section</aside><div id="body" class="prose">
+	<section><h2>Results</h2><p>First <a href="#results">paragraph</a>.</p>
+	<figure><div class="fig-draw" aria-label="Chess match results">
+	<svg id="chess-engine-matches" class="art-diagram-wide"><text>Opponent</text><text>Won</text><text>Drawn</text><text>Lost</text><text>Opus 5.5</text><text>98</text><text>2</text><text>0</text><text>Fable</text><text>93</text><text>6</text><text>1</text></svg>
+	<svg class="art-diagram-narrow"><text>Duplicate SVG</text></svg></div><figcaption><span>FIG A</span> Chess engines</figcaption></figure>
+	<figure><div class="art-anim-box"><video src="/media/example.mp4" poster="assets/poster.jpg"></video><img src="assets/poster.jpg" alt="Poster"><button>Play video</button></div><figcaption>Demo caption</figcaption></figure>
+	<figure><video><source src="/media/another.mp4" type="video/mp4"></video></figure>
+	<figure><video src="javascript:alert(1)"></video></figure>
+	<pre><code class="language-go">fmt.Println(1)</code></pre><button>CopyCopied</button></section></div></div>
+	<div class="more-sec">Related posts</div></div>`
+	doc, err := ParseHTML(markup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	md, _, _, err := renderRSSArticle(doc, t.TempDir(), source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"The real introduction.\n\n", "## Results", source + "#results", "| Opponent | Won | Drawn | Lost |", "| Opus 5.5 | 98 | 2 | 0 |", "![Poster](assets/poster.jpg)", "[Watch video](https://claude.dev/media/example.mp4)", "[Watch video](https://claude.dev/media/another.mp4)", "FIG A Chess engines", "Demo caption", "```go\nfmt.Println(1)"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("missing %q in:\n%s", want, md)
+		}
+	}
+	for _, noise := range []string{"Duplicate title", "Jump to section", "Related posts", "Duplicate SVG", "Play video", "CopyCopied", "javascript:"} {
+		if strings.Contains(md, noise) {
+			t.Errorf("unexpected %q in:\n%s", noise, md)
+		}
+	}
+	if count := strings.Count(md, "assets/poster.jpg"); count != 1 {
+		t.Errorf("expected one poster, got %d", count)
+	}
+}
+
+func TestRewriteRSSBody(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "article.md")
+	const header = "# A title\n\n**Source:** A feed\n\n![cover](assets/cover.jpg)\n\n## Content\n\n"
+	const old = header + "Old body\n\n"
+	if err := os.WriteFile(path, []byte(old), 0644); err != nil {
+		t.Fatal(err)
+	}
+	assertSaved := func(want string) {
+		t.Helper()
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != want {
+			t.Fatalf("saved markdown = %q, err = %v; want %q", got, err, want)
+		}
+	}
+	fetchErr := errors.New("fetch failed")
+	if _, err := rewriteRSSBody(path, func() (string, error) { return "", fetchErr }); !errors.Is(err, fetchErr) {
+		t.Fatalf("expected fetch error, got %v", err)
+	}
+	assertSaved(old)
+	if _, err := rewriteRSSBody(path, func() (string, error) { return " \n", nil }); err == nil {
+		t.Fatal("empty extraction should not replace the saved article")
+	}
+	assertSaved(old)
+	const updated = header + "New body\n\n"
+	got, err := rewriteRSSBody(path, func() (string, error) { return "New body", nil })
+	if err != nil || got != updated {
+		t.Fatalf("re-extract = %q, err = %v; want %q", got, err, updated)
+	}
+	assertSaved(updated)
 }
 
 func TestRSSHandlerExists(t *testing.T) {
@@ -98,10 +167,10 @@ func TestProcessHTMLToMarkdown_PreTagIndentation(t *testing.T) {
 
 func TestProcessHTMLToMarkdown_BasicElements(t *testing.T) {
 	tests := []struct {
-		name     string
-		html     string
-		want     string
-		notWant  string
+		name    string
+		html    string
+		want    string
+		notWant string
 	}{
 		{
 			name: "paragraph",
@@ -139,21 +208,21 @@ func TestProcessHTMLToMarkdown_BasicElements(t *testing.T) {
 			want: "*italic text*",
 		},
 		{
-			name: "inline code with surrounding text",
-			html: "<p>Use the <code>fmt</code> package.</p>",
-			want: "Use the `fmt` package.",
+			name:    "inline code with surrounding text",
+			html:    "<p>Use the <code>fmt</code> package.</p>",
+			want:    "Use the `fmt` package.",
 			notWant: "Use the`fmt`",
 		},
 		{
-			name: "italic with surrounding text",
-			html: "<p>This is <em>important</em> news.</p>",
-			want: "This is *important* news.",
+			name:    "italic with surrounding text",
+			html:    "<p>This is <em>important</em> news.</p>",
+			want:    "This is *important* news.",
 			notWant: "This is*important*",
 		},
 		{
-			name: "bold with surrounding text",
-			html: "<p>This is <strong>critical</strong> information.</p>",
-			want: "This is **critical** information.",
+			name:    "bold with surrounding text",
+			html:    "<p>This is <strong>critical</strong> information.</p>",
+			want:    "This is **critical** information.",
 			notWant: "This is**critical**",
 		},
 	}

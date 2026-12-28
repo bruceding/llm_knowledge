@@ -5,7 +5,7 @@ import remarkGfm from 'remark-gfm'
 import rehypeHighlight from 'rehype-highlight'
 import 'highlight.js/styles/github.css'
 import { useTranslation } from 'react-i18next'
-import { fetchDocument, updateDocument, publishDocument, deleteDocument, regenerateSummary, getPagesStatus, fetchSettings, checkPDFTranslationStatus, translatePDF, checkMarkdownTranslationStatus, translateMarkdown, fetchDocNotes, deleteDocNote, pushNoteToWiki, type DocNote, getAuthHeaders } from '../api'
+import { fetchDocument, updateDocument, publishDocument, deleteDocument, refreshRSSContent, regenerateSummary, getPagesStatus, fetchSettings, checkPDFTranslationStatus, translatePDF, checkMarkdownTranslationStatus, translateMarkdown, fetchDocNotes, deleteDocNote, pushNoteToWiki, type DocNote, getAuthHeaders } from '../api'
 import { useConfirm } from '../hooks/useConfirm'
 import { useIsMobile } from '../hooks/useIsMobile'
 import type { Document, SSEEvent, UserSettings } from '../types'
@@ -53,6 +53,8 @@ export default function DocDetail() {
   const [htmlContent, setHtmlContent] = useState<string>('') // For newsletter HTML rendering
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [refreshingRSS, setRefreshingRSS] = useState(false)
+  const [rssRefreshFailed, setRSSRefreshFailed] = useState(false)
 
   // Editable fields
   const [editTitle, setEditTitle] = useState('')
@@ -658,6 +660,32 @@ export default function DocDetail() {
   }
 
   const isPDF = document.sourceType === 'pdf'
+  const canRefreshRSS = document.sourceType === 'rss' && /^https:\/\/claude\.dev\/blog\/[^/?#]/.test(document.sourceUrl || '')
+  const rssRefreshAction = canRefreshRSS ? (
+    <div>
+      <button
+        type="button"
+        disabled={refreshingRSS}
+        className="px-3 py-1.5 text-sm text-gray-600 rounded-lg hover:bg-gray-100 disabled:opacity-50"
+        onClick={async () => {
+          setRefreshingRSS(true)
+          setRSSRefreshFailed(false)
+          try {
+            const { content } = await refreshRSSContent(document.id)
+            setRawContent(content)
+            setViewMode('raw')
+          } catch {
+            setRSSRefreshFailed(true)
+          } finally {
+            setRefreshingRSS(false)
+          }
+        }}
+      >
+        {t(refreshingRSS ? 'docDetail.refreshingRSSContent' : 'docDetail.refreshRSSContent')}
+      </button>
+      {rssRefreshFailed && <p role="alert" className="px-3 text-xs text-red-700">{t('docDetail.refreshRSSFailed')}</p>}
+    </div>
+  ) : null
 
   // On mobile, restrict viewMode to allowed set
   const mobileAllowedModes = ['raw', 'translation', 'pdf'] as const
@@ -814,6 +842,7 @@ export default function DocDetail() {
             <span className="truncate">{translatingProgress}</span>
           </div>
         )}
+        {rssRefreshAction}
         <div className="flex-1 overflow-auto">
           {renderContent(effectiveViewMode)}
           {/* Notes (read-only) */}
@@ -951,8 +980,9 @@ export default function DocDetail() {
             )}
           </div>
 
-          {/* Translate buttons */}
+          {/* Article actions */}
           <div className="flex items-center gap-2">
+            {rssRefreshAction}
             {/* PDF translate buttons */}
             {isPDF && settings?.translationEnabled && !pdfTranslationStatus?.exists && !pdfTranslating && (
               <button

@@ -311,7 +311,7 @@ func (h *DocHandler) DeleteDoc(c echo.Context) error {
 	})
 }
 
-// ReExtract re-extracts text from a PDF document and overwrites the raw markdown file
+// ReExtract replaces the generated raw Markdown for supported documents.
 func (h *DocHandler) ReExtract(c echo.Context) error {
 	id := c.Param("id")
 	userId := GetCurrentUserId(c)
@@ -342,8 +342,17 @@ func (h *DocHandler) ReExtract(c echo.Context) error {
 		})
 	}
 
+	if doc.SourceType == "rss" && isClaudeRSSArticle(doc.SourceURL) {
+		content, err := reextractClaudeRSSDocument(c.Request().Context(), userDir, &doc)
+		if err != nil {
+			log.Printf("[rss] re-extract document %d: %v", doc.ID, err)
+			return c.JSON(http.StatusBadGateway, echo.Map{"error": "could not re-extract the saved RSS article"})
+		}
+		return c.JSON(http.StatusOK, echo.Map{"id": doc.ID, "content": content})
+	}
+
 	if doc.SourceType != "pdf" {
-		return c.JSON(http.StatusBadRequest, echo.Map{"error": "only PDF and web documents can be re-extracted"})
+		return c.JSON(http.StatusBadRequest, echo.Map{"error": "document source does not support re-extraction"})
 	}
 
 	rawRelPath := StripUserPrefix(doc.RawPath)

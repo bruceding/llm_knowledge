@@ -71,6 +71,12 @@ export async function deleteDocument(id: number): Promise<{ id: number; message:
   return res.json()
 }
 
+export async function refreshRSSContent(id: number): Promise<{ content: string }> {
+  const res = await authFetch(`${API_BASE}/documents/${id}/re-extract`, { method: 'POST', headers: getHeaders() })
+  if (!res.ok) throw new Error('Failed to refresh RSS content')
+  return res.json()
+}
+
 export async function regenerateSummary(id: number): Promise<{ summary: string }> {
   const res = await authFetch(`${API_BASE}/documents/${id}/regenerate-summary`, { method: 'POST', headers: getHeaders() })
   if (!res.ok) throw new Error('Failed to regenerate summary')

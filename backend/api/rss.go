@@ -475,8 +475,8 @@ func normalizeSourceURL(rawURL string) string {
 		"ref", "ref_src", "ref_url",
 		"ts", "_ts", "timestamp",
 		"share_token", "ncid", "icmp",
-		"spm",        // Alibaba tracking
-		"from",       // WeChat/QQ tracking
+		"spm",  // Alibaba tracking
+		"from", // WeChat/QQ tracking
 		"isappinstalled",
 		"nsukey",
 	}
@@ -730,6 +730,14 @@ func downloadImageToAssets(imgURL, assetsDir, articleURL string) (string, error)
 
 	// Download with timeout
 	client := &http.Client{Timeout: 5 * time.Second}
+	if isClaudeRSSArticle(articleURL) && claudeRSSMediaName(imgURL) != "" {
+		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 || claudeRSSMediaName(req.URL.String()) == "" {
+				return fmt.Errorf("redirect outside claude.dev image assets")
+			}
+			return nil
+		}
+	}
 	resp, err := client.Get(imgURL)
 	if err != nil {
 		return "", err
@@ -754,6 +762,10 @@ func downloadImageToAssets(imgURL, assetsDir, articleURL string) (string, error)
 }
 
 func processHTMLToMarkdown(htmlContent, assetsDir, articleURL string) (string, int, int) {
+	return processRSSMarkup(htmlContent, assetsDir, articleURL, false)
+}
+
+func processRSSMarkup(htmlContent, assetsDir, articleURL string, claudeArticle bool) (string, int, int) {
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(htmlContent))
 	if err != nil {
 		return htmlContent, 0, 0
@@ -764,10 +776,10 @@ func processHTMLToMarkdown(htmlContent, assetsDir, articleURL string) (string, i
 
 	// Collect image elements for parallel download
 	type imgTask struct {
-		index    int
+		index     int
 		selection *goquery.Selection
-		src      string
-		alt      string
+		src       string
+		alt       string
 	}
 	var tasks []imgTask
 	doc.Find("img").Each(func(i int, s *goquery.Selection) {
@@ -781,10 +793,29 @@ func processHTMLToMarkdown(htmlContent, assetsDir, articleURL string) (string, i
 		}
 		// Skip images already saved locally (e.g. cid: attachments replaced by extractHTMLFromEmail)
 		if strings.HasPrefix(src, "assets/") {
-			mdImg := fmt.Sprintf("![%s](%s)", alt, src)
-			s.ReplaceWithHtml(mdImg)
+			if !claudeArticle {
+				s.ReplaceWithHtml(fmt.Sprintf("![%s](%s)", alt, src))
+			}
 			imgCount++
 			return
+		}
+		if claudeArticle {
+			src = claudeRSSHTTPURL(src, articleURL)
+			name := claudeRSSMediaName(src)
+			if name == "" {
+				// Don't make server-side requests for unrelated image hosts.
+				if src == "" {
+					s.Remove()
+				} else {
+					s.SetAttr("src", src)
+				}
+				return
+			}
+			if info, err := os.Stat(filepath.Join(assetsDir, name)); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+				s.SetAttr("src", "assets/"+name)
+				imgCount++
+				return
+			}
 		}
 		tasks = append(tasks, imgTask{index: i, selection: s, src: src, alt: alt})
 	})
@@ -824,12 +855,20 @@ func processHTMLToMarkdown(htmlContent, assetsDir, articleURL string) (string, i
 		}
 		if r.err != nil {
 			imgErrors++
-			t.selection.Remove()
+			if remote := claudeRSSHTTPURL(t.src, articleURL); claudeArticle && remote != "" {
+				t.selection.SetAttr("src", remote)
+			} else {
+				t.selection.Remove()
+			}
 			continue
 		}
 		imgCount++
-		mdImg := fmt.Sprintf("![%s](assets/%s)", t.alt, filepath.Base(r.localPath))
-		t.selection.ReplaceWithHtml(mdImg)
+		local := "assets/" + filepath.Base(r.localPath)
+		if claudeArticle {
+			t.selection.SetAttr("src", local)
+		} else {
+			t.selection.ReplaceWithHtml(fmt.Sprintf("![%s](%s)", t.alt, local))
+		}
 	}
 
 	// Convert HTML to markdown by processing the body content
@@ -1100,7 +1139,7 @@ func convertNodeToMarkdown(s *goquery.Selection) string {
 			}
 			// Check if next sibling is inline
 			nextIsInline := false
-			if i < childrenCount - 1 {
+			if i < childrenCount-1 {
 				nextNode := children.Eq(i + 1).Nodes[0]
 				if nextNode.Type == html.ElementNode {
 					if isInsideLinkContext || isLinkElement {
@@ -1123,46 +1162,46 @@ func convertNodeToMarkdown(s *goquery.Selection) string {
 
 		innerContent += childText
 
-			// If this child is an inline element with content and next sibling is also inline,
-			// add a space (CSS flex gap or similar visual separation has no text node)
-			if childNode.Type == html.ElementNode && childText != "" {
-				thisIsInline := false
-				if isInsideLinkContext || isLinkElement {
-					thisIsInline = true // All elements inside link are inline for spacing
-				} else {
-					for _, inline := range inlineElements {
-						if childNode.Data == inline {
-							thisIsInline = true
-							break
-						}
-					}
-				}
-				if thisIsInline && i < childrenCount - 1 {
-					nextNode := children.Eq(i + 1).Nodes[0]
-					if nextNode.Type == html.ElementNode {
-						nextIsInline := false
-						if isInsideLinkContext || isLinkElement {
-							nextIsInline = true // All elements inside link are inline for spacing
-						} else {
-							for _, inline := range inlineElements {
-								if nextNode.Data == inline {
-									nextIsInline = true
-									break
-								}
-							}
-						}
-						if nextIsInline {
-							innerContent += " "
-						}
-					} else if nextNode.Type == html.TextNode && strings.TrimSpace(nextNode.Data) != "" {
-						// Next sibling is a text node with content - add space if it doesn't already start with space
-						if len(nextNode.Data) > 0 && nextNode.Data[0] != ' ' && nextNode.Data[0] != '\n' {
-							innerContent += " "
-						}
+		// If this child is an inline element with content and next sibling is also inline,
+		// add a space (CSS flex gap or similar visual separation has no text node)
+		if childNode.Type == html.ElementNode && childText != "" {
+			thisIsInline := false
+			if isInsideLinkContext || isLinkElement {
+				thisIsInline = true // All elements inside link are inline for spacing
+			} else {
+				for _, inline := range inlineElements {
+					if childNode.Data == inline {
+						thisIsInline = true
+						break
 					}
 				}
 			}
-		})
+			if thisIsInline && i < childrenCount-1 {
+				nextNode := children.Eq(i + 1).Nodes[0]
+				if nextNode.Type == html.ElementNode {
+					nextIsInline := false
+					if isInsideLinkContext || isLinkElement {
+						nextIsInline = true // All elements inside link are inline for spacing
+					} else {
+						for _, inline := range inlineElements {
+							if nextNode.Data == inline {
+								nextIsInline = true
+								break
+							}
+						}
+					}
+					if nextIsInline {
+						innerContent += " "
+					}
+				} else if nextNode.Type == html.TextNode && strings.TrimSpace(nextNode.Data) != "" {
+					// Next sibling is a text node with content - add space if it doesn't already start with space
+					if len(nextNode.Data) > 0 && nextNode.Data[0] != ' ' && nextNode.Data[0] != '\n' {
+						innerContent += " "
+					}
+				}
+			}
+		}
+	})
 
 	// For inline elements, don't trim - preserve spaces around them
 	// For block elements, trim to clean up whitespace
@@ -1623,8 +1662,24 @@ func stripHTML(htmlContent string) string {
 // fetchFullArticleContent fetches the full article HTML from URL,
 // extracts main content, downloads images, and converts to markdown
 func fetchFullArticleContent(articleURL, assetsDir string) (string, int, int, error) {
+	return fetchRSSArticle(context.Background(), articleURL, assetsDir)
+}
+
+func fetchRSSArticle(ctx context.Context, articleURL, assetsDir string) (string, int, int, error) {
 	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(articleURL)
+	if isClaudeRSSArticle(articleURL) {
+		client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 || !isClaudeRSSArticle(req.URL.String()) {
+				return fmt.Errorf("redirect outside claude.dev blog")
+			}
+			return nil
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, articleURL, nil)
+	if err != nil {
+		return "", 0, 0, err
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", 0, 0, err
 	}
@@ -1642,6 +1697,19 @@ func fetchFullArticleContent(articleURL, assetsDir string) (string, int, int, er
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(string(body)))
 	if err != nil {
 		return "", 0, 0, err
+	}
+
+	return renderRSSArticle(doc, assetsDir, resp.Request.URL.String())
+}
+
+func renderRSSArticle(doc *goquery.Document, assetsDir, articleURL string) (string, int, int, error) {
+	if isClaudeRSSArticle(articleURL) {
+		markup, err := claudeRSSArticleHTML(doc, articleURL)
+		if err != nil {
+			return "", 0, 0, err
+		}
+		markdown, imgs, errs := processRSSMarkup(markup, assetsDir, articleURL, true)
+		return markdown, imgs, errs, nil
 	}
 
 	// Remove non-content elements
@@ -1679,6 +1747,208 @@ func fetchFullArticleContent(articleURL, assetsDir string) (string, int, int, er
 	// Use existing processHTMLToMarkdown (handles images + conversion)
 	markdown, imgs, errs := processHTMLToMarkdown(contentHTML, assetsDir, articleURL)
 	return markdown, imgs, errs, nil
+}
+
+func claudeRSSMediaName(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "https" || u.Host != "claude.dev" || u.User != nil || u.RawQuery != "" {
+		return ""
+	}
+	name := filepath.Base(u.Path)
+	if u.Path != "/media/"+name || sanitizeFilename(name) != name {
+		return ""
+	}
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif":
+		return name
+	default:
+		return ""
+	}
+}
+
+// Only the supported publisher is eligible for the scoped layout and re-extraction.
+func isClaudeRSSArticle(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	return err == nil && u.Scheme == "https" && u.Host == "claude.dev" && u.User == nil &&
+		strings.HasPrefix(u.Path, "/blog/") && len(strings.Trim(u.Path[len("/blog/"):], "/")) > 0
+}
+
+func claudeRSSArticleHTML(doc *goquery.Document, articleURL string) (string, error) {
+	root := doc.Find("#body.prose").First()
+	if root.Find("p, h2, h3").Length() == 0 || strings.TrimSpace(root.Text()) == "" {
+		return "", fmt.Errorf("claude.dev article body was not found")
+	}
+	root.Find("script, style, button, nav, aside, template, [hidden]").Remove()
+	root.Find(".fig-draw").Each(func(_ int, draw *goquery.Selection) {
+		wide := draw.ChildrenFiltered("svg.art-diagram-wide").First()
+		if table := claudeRSSChartTable(wide); table != "" {
+			draw.ReplaceWithHtml(table)
+			return
+		}
+		if label := strings.TrimSpace(draw.AttrOr("aria-label", "")); label != "" {
+			draw.ReplaceWithHtml("<p>" + html.EscapeString(label) + "</p>")
+		}
+	})
+	// The interactive figures degrade to a single poster plus a source link.
+	root.Find("figure video").Each(func(_ int, video *goquery.Selection) {
+		src := video.AttrOr("src", "")
+		if src == "" {
+			src = video.Find("source[src]").First().AttrOr("src", "")
+		}
+		var replacement string
+		parent := video.Parent()
+		if poster := claudeRSSHTTPURL(video.AttrOr("poster", ""), articleURL); poster != "" && parent.Find("img[src]").Length() == 0 {
+			alt := video.AttrOr("aria-label", "Video preview")
+			replacement = fmt.Sprintf(`<img src="%s" alt="%s">`, html.EscapeString(poster), html.EscapeString(alt))
+		}
+		if link := claudeRSSHTTPURL(src, articleURL); link != "" {
+			replacement += fmt.Sprintf(`<p><a href="%s">Watch video</a></p>`, html.EscapeString(link))
+		}
+		if replacement == "" {
+			video.Remove()
+		} else if parent.HasClass("art-anim-box") {
+			video.Remove()
+			parent.AppendHtml(replacement)
+		} else {
+			video.ReplaceWithHtml(replacement)
+		}
+	})
+	// Preserve the caption as a block, with a separator after the figure label.
+	root.Find("figcaption").Each(func(_ int, caption *goquery.Selection) {
+		if label := caption.Children().First(); label.Length() > 0 && strings.HasPrefix(strings.TrimSpace(label.Text()), "FIG ") {
+			label.AfterHtml(" ")
+		}
+		if inner, err := caption.Html(); err == nil {
+			caption.ReplaceWithHtml("<p><em>" + inner + "</em></p>")
+		}
+	})
+	root.Find("svg").Remove()
+	root.Find(".viz b, .viz strong, .viz em").Each(func(_ int, s *goquery.Selection) {
+		if strings.TrimSpace(s.Text()) == "" && s.Find("img").Length() == 0 {
+			s.Remove()
+		}
+	})
+	root.Find("a[href]").Each(func(_ int, link *goquery.Selection) {
+		if href := claudeRSSHTTPURL(link.AttrOr("href", ""), articleURL); href != "" {
+			link.SetAttr("href", href)
+		}
+	})
+	body, err := root.Html()
+	if err != nil {
+		return "", err
+	}
+	if intro := strings.TrimSpace(doc.Find(".hero .standfirst").First().Text()); intro != "" {
+		body = "<p>" + html.EscapeString(intro) + "</p>\n" + body
+	}
+	return body, nil
+}
+
+func claudeRSSHTTPURL(raw, base string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	u, err := url.Parse(resolveURL(strings.TrimSpace(raw), base))
+	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
+		return ""
+	}
+	return u.String()
+}
+
+// The publisher ships two responsive copies of these data graphics. Read the
+// desktop labels once, and let the existing HTML converter emit a native table.
+// Unknown chart layouts use the publisher's accessible summary instead.
+func claudeRSSChartTable(svg *goquery.Selection) string {
+	var labels []string
+	svg.Find("text").Each(func(_ int, s *goquery.Selection) {
+		labels = append(labels, strings.TrimSpace(s.Text()))
+	})
+	var rows [][]string
+	switch svg.AttrOr("id", "") {
+	case "chess-engine-matches":
+		if len(labels) != 12 || labels[1] != "Won" || labels[2] != "Drawn" || labels[3] != "Lost" {
+			return ""
+		}
+		rows = [][]string{labels[:4], labels[4:8], labels[8:12]}
+	case "photos-recognized":
+		if len(labels) < 4 || !strings.HasSuffix(labels[1], "%") || !strings.HasSuffix(labels[3], "%") {
+			return ""
+		}
+		rows = [][]string{{"Model", "Photos recognized"}, labels[:2], labels[2:4]}
+	default:
+		return ""
+	}
+	var table strings.Builder
+	table.WriteString("<table>")
+	for i, row := range rows {
+		cell := "td"
+		if i == 0 {
+			cell = "th"
+		}
+		table.WriteString("<tr>")
+		for _, text := range row {
+			fmt.Fprintf(&table, "<%s>%s</%s>", cell, html.EscapeString(strings.ReplaceAll(text, "|", `\|`)), cell)
+		}
+		table.WriteString("</tr>")
+	}
+	table.WriteString("</table>")
+	return table.String()
+}
+
+func reextractClaudeRSSDocument(ctx context.Context, userDir string, doc *db.Document) (string, error) {
+	if !isClaudeRSSArticle(doc.SourceURL) {
+		return "", fmt.Errorf("unsupported RSS source")
+	}
+	rel := filepath.Clean(StripUserPrefix(doc.RawPath))
+	if !filepath.IsLocal(rel) || !strings.HasPrefix(rel, filepath.Join("raw", "rss")+string(filepath.Separator)) || filepath.Ext(rel) != ".md" {
+		return "", fmt.Errorf("invalid RSS document path")
+	}
+	mdPath := filepath.Join(userDir, rel)
+	return rewriteRSSBody(mdPath, func() (string, error) {
+		body, _, _, err := fetchRSSArticle(ctx, doc.SourceURL, filepath.Join(filepath.Dir(mdPath), "assets"))
+		if err != nil {
+			return "", err
+		}
+		return body, ctx.Err()
+	})
+}
+
+// Keep the RSS title, metadata and cover, and publish the replacement only after
+// the extraction and the entire Markdown write have succeeded.
+func rewriteRSSBody(mdPath string, extract func() (string, error)) (string, error) {
+	const separator = "\n\n## Content\n\n"
+	existing, err := os.ReadFile(mdPath)
+	if err != nil {
+		return "", err
+	}
+	prefix, _, ok := strings.Cut(string(existing), separator)
+	if !ok {
+		return "", fmt.Errorf("saved RSS content header was not found")
+	}
+	body, err := extract()
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(body) == "" {
+		return "", fmt.Errorf("extracted RSS body is empty")
+	}
+	content := prefix + separator + strings.TrimSpace(body) + "\n\n"
+	f, err := os.CreateTemp(filepath.Dir(mdPath), ".rss-reextract-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(f.Name())
+	_, writeErr := io.WriteString(f, content)
+	closeErr := f.Close()
+	if writeErr != nil {
+		return "", writeErr
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	if err := os.Rename(f.Name(), mdPath); err != nil {
+		return "", err
+	}
+	return content, nil
 }
 
 // processHTMLImages is kept for backward compatibility but now uses the markdown converter
